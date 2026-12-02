@@ -12,6 +12,8 @@ from typing import Iterable, Protocol
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from .hashing import canonical_text_sha256
+
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".markdown", ".docx"}
 _WHITESPACE_RE = re.compile(r"[ \t]+")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
@@ -68,11 +70,26 @@ def _normalize_text(text: str) -> str:
     return _MULTI_NEWLINE_RE.sub("\n\n", text).strip()
 
 
-def _base_metadata(payload: FilePayload, extension: str) -> dict[str, str | int]:
+def _source_content_hash(payload: FilePayload, extension: str) -> str:
+    if extension in {".txt", ".md", ".markdown"}:
+        return canonical_text_sha256(payload.data)
+    return hashlib.sha256(payload.data).hexdigest()
+
+
+def _base_metadata(
+    payload: FilePayload,
+    extension: str,
+    *,
+    content_hash: str | None = None,
+) -> dict[str, str | int]:
     return {
         "source": Path(payload.name).name,
         "file_type": extension.lstrip("."),
-        "content_hash": hashlib.sha256(payload.data).hexdigest(),
+        "content_hash": (
+            content_hash
+            if content_hash is not None
+            else _source_content_hash(payload, extension)
+        ),
     }
 
 
@@ -147,8 +164,13 @@ def _extract_text(payload: FilePayload, metadata: dict[str, str | int]) -> list[
     return [Document(page_content=text, metadata=text_metadata)]
 
 
-def _extract_documents(payload: FilePayload, extension: str) -> list[Document]:
-    metadata = _base_metadata(payload, extension)
+def _extract_documents(
+    payload: FilePayload,
+    extension: str,
+    *,
+    content_hash: str | None = None,
+) -> list[Document]:
+    metadata = _base_metadata(payload, extension, content_hash=content_hash)
     if extension == ".pdf":
         return _extract_pdf(payload, metadata)
     if extension == ".docx":
@@ -193,13 +215,19 @@ def load_file_payloads(
             )
             continue
 
-        content_hash = hashlib.sha256(payload.data).hexdigest()
+        try:
+            content_hash = _source_content_hash(payload, extension)
+        except UnicodeDecodeError as exc:
+            result.errors.append(f"{name}: {exc}")
+            continue
         if content_hash in seen_hashes:
             result.errors.append(f"{name}: duplicate of an earlier upload was skipped.")
             continue
 
         try:
-            documents = _extract_documents(payload, extension)
+            documents = _extract_documents(
+                payload, extension, content_hash=content_hash
+            )
         except _PdfPageExtractionError as exc:
             if exc.documents:
                 seen_hashes.add(content_hash)
@@ -283,7 +311,7 @@ def chunk_documents(
             metadata = dict(split.metadata)
             document_hash = metadata.get(
                 "content_hash",
-                hashlib.sha256(content.encode()).hexdigest(),
+                canonical_text_sha256(content.encode("utf-8")),
             )
             metadata.update(
                 {

@@ -42,6 +42,59 @@ def test_text_extraction_preserves_utf8_bom_behavior():
     assert result.documents[0].page_content == "UTF-8 text with a BOM."
 
 
+def test_text_source_identity_and_chunk_ids_are_stable_across_line_endings():
+    lf_payload = FilePayload(
+        name="notes.md",
+        data=b"# Title\n\nOne line.\n",
+    )
+    crlf_payload = FilePayload(
+        name="notes.md",
+        data=lf_payload.data.replace(b"\n", b"\r\n"),
+    )
+    changed_payload = FilePayload(
+        name="notes.md",
+        data=lf_payload.data.replace(b"One line.", b"Changed line."),
+    )
+
+    lf_result = load_file_payloads([lf_payload])
+    crlf_result = load_file_payloads([crlf_payload])
+    changed_result = load_file_payloads([changed_payload])
+    lf_chunks = chunk_documents(lf_result.documents)
+    crlf_chunks = chunk_documents(crlf_result.documents)
+    changed_chunks = chunk_documents(changed_result.documents)
+
+    assert lf_result.documents[0].page_content == "# Title\n\nOne line."
+    assert crlf_result.documents[0].page_content == lf_result.documents[0].page_content
+    assert (
+        lf_result.documents[0].metadata["content_hash"]
+        == crlf_result.documents[0].metadata["content_hash"]
+        == hashlib.sha256(lf_payload.data).hexdigest()
+    )
+    assert lf_chunks[0].metadata["chunk_id"] == crlf_chunks[0].metadata["chunk_id"]
+    assert lf_chunks[0].metadata["chunk_id"] != changed_chunks[0].metadata["chunk_id"]
+    assert (
+        lf_result.documents[0].metadata["content_hash"]
+        != changed_result.documents[0].metadata["content_hash"]
+    )
+
+
+def test_text_duplicate_detection_normalizes_line_endings():
+    lf = b"Same text.\n"
+    crlf = lf.replace(b"\n", b"\r\n")
+
+    result = load_file_payloads(
+        [
+            FilePayload(name="first.txt", data=lf),
+            FilePayload(name="copy.txt", data=crlf),
+        ]
+    )
+
+    assert result.files_processed == 1
+    assert len(result.documents) == 1
+    assert len(result.errors) == 1
+    assert "duplicate" in result.errors[0]
+
+
 def test_malformed_utf8_is_reported_without_blocking_valid_files():
     result = load_file_payloads(
         [
@@ -149,6 +202,9 @@ def test_docx_preserves_interleaved_paragraph_and_table_order():
     assert result.documents[0].metadata["file_type"] == "docx"
     assert result.documents[0].metadata["page"] == 1
     assert result.documents[0].metadata["page_count"] == 1
+    assert result.documents[0].metadata["content_hash"] == hashlib.sha256(
+        buffer.getvalue()
+    ).hexdigest()
 
 
 def test_docx_preserves_multiple_empty_paragraph_blocks_and_tables():
@@ -228,9 +284,10 @@ def test_multipage_pdf_extracts_every_valid_page():
     ]
     reader = SimpleNamespace(is_encrypted=False, pages=pages)
 
+    payload = FilePayload(name="multipage.pdf", data=b"mock-pdf")
     with patch("pypdf.PdfReader", return_value=reader):
         result = load_file_payloads(
-            [FilePayload(name="multipage.pdf", data=b"mock-pdf")]
+            [payload]
         )
 
     assert result.files_processed == 1
@@ -243,6 +300,10 @@ def test_multipage_pdf_extracts_every_valid_page():
     ]
     assert [document.metadata["page"] for document in result.documents] == [1, 2, 3]
     assert all(document.metadata["page_count"] == 3 for document in result.documents)
+    assert all(
+        document.metadata["content_hash"] == hashlib.sha256(payload.data).hexdigest()
+        for document in result.documents
+    )
 
 
 def test_pdf_one_page_failure_preserves_and_continues_with_surrounding_pages():

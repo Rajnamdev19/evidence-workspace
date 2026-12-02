@@ -51,6 +51,12 @@ document content hash, source name, page, and chunk index. The app builds a
 BM25 index for the chunks and adds FAISS embeddings when an OpenAI embedding
 provider is configured and available.
 
+For TXT and Markdown source identity only, the content hash is calculated from
+strict UTF-8 text with CRLF and CR line endings normalized to LF. This shared
+canonical identity keeps chunk IDs stable across operating systems without
+changing the extracted text. PDF and DOCX identities continue to hash their
+original binary bytes.
+
 ## Question answering
 
 ```text

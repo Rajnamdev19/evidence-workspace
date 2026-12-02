@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
@@ -10,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, Protocol
 
+from .hashing import canonical_text_sha256
 from .retrieval import RetrievedChunk
 
 Answerability = Literal["answerable", "ambiguous", "unanswerable", "out_of_domain"]
@@ -47,14 +47,6 @@ class EvaluationBenchmark:
 
 class RetrieverLike(Protocol):
     def search(self, query: str, *, top_k: int | None = None) -> list[RetrievedChunk]: ...
-
-
-def canonical_text_sha256(content: bytes) -> str:
-    """Hash UTF-8 text after normalizing CRLF and CR line endings to LF."""
-
-    text = content.decode("utf-8")
-    canonical = text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
-    return hashlib.sha256(canonical).hexdigest()
 
 
 @dataclass
