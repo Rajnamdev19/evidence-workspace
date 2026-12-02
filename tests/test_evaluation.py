@@ -126,6 +126,7 @@ def test_recall_mrr_ndcg_and_hit_rate_match_hand_calculated_example():
     assert report.hit_rate == 1
     assert report.mean_reciprocal_rank == 0.5
     assert report.mean_recall_at_k == 1
+    assert report.mean_precision_at_k == pytest.approx(2 / 3)
     assert report.mean_ndcg_at_k == pytest.approx(expected_dcg / ideal_dcg)
     assert report.cases[0].first_relevant_rank == 2
     assert report.cases[0].retrieved_relevant_count == 2
@@ -183,12 +184,14 @@ def test_ambiguous_cases_are_separate_and_unanswerable_cases_are_excluded():
         _case("answerable", {"answer-evidence": 3}),
         _case("ambiguous", {"ambiguous-evidence": 1}, answerability="ambiguous"),
         _case("unanswerable", {}, answerability="unanswerable"),
+        _case("out-of-domain", {}, answerability="out_of_domain"),
     ]
     retriever = FakeRetriever(
         {
             "answerable": [_chunk("answer-evidence")],
             "ambiguous": [_chunk("other")],
             "unanswerable": [_chunk("other")],
+            "out-of-domain": [_chunk("other")],
         }
     )
 
@@ -199,6 +202,9 @@ def test_ambiguous_cases_are_separate_and_unanswerable_cases_are_excluded():
     assert serialized["answerable_case_count"] == 1
     assert serialized["ambiguous_case_count"] == 1
     assert serialized["unanswerable_case_count"] == 1
+    assert serialized["unanswerable_with_results_count"] == 1
+    assert serialized["out_of_domain_case_count"] == 1
+    assert serialized["out_of_domain_with_results_count"] == 1
     assert report.hit_rate == 0.5
     assert report.mean_reciprocal_rank == 0.5
     assert report.mean_recall_at_k == 0.5
@@ -206,6 +212,50 @@ def test_ambiguous_cases_are_separate_and_unanswerable_cases_are_excluded():
     assert report.ambiguous_metrics.hit_rate == 0
     assert report.cases[2].recall_at_k is None
     assert serialized["cases"][2]["hit"] is None
+    assert serialized["cases"][3]["precision_at_1"] is None
+    assert serialized["by_answerability"]["out_of_domain"]["retrieval_rate"] == 1
+
+
+def test_precision_and_retrieval_signal_diagnostics_are_serialized():
+    relevant = RetrievedChunk(
+        document=Document(
+            page_content="relevant evidence",
+            metadata={"source": "evidence.md", "chunk_id": "relevant"},
+        ),
+        score=0.016,
+        vector_rank=2,
+        bm25_rank=1,
+        bm25_score=4.25,
+        dense_similarity=0.8125,
+    )
+    irrelevant = RetrievedChunk(
+        document=Document(
+            page_content="unrelated text",
+            metadata={"source": "other.md", "chunk_id": "other"},
+        ),
+        score=0.01,
+        vector_rank=1,
+        bm25_rank=None,
+        dense_similarity=0.25,
+    )
+    case = _case("signals", {"relevant": 3})
+
+    report = evaluate_retrieval(
+        FakeRetriever({"signals": [relevant, irrelevant]}),
+        [case],
+        top_k=2,
+        configuration={"retrieval_mode": "hybrid"},
+    )
+    serialized = report.as_dict()
+    diagnostics = serialized["cases"][0]["retrieval_diagnostics"]
+
+    assert report.mean_precision_at_k == pytest.approx(0.5)
+    assert diagnostics[0]["bm25_score"] == 4.25
+    assert diagnostics[0]["dense_similarity"] == 0.8125
+    assert diagnostics[0]["fused_rrf_score"] == 0.016
+    assert diagnostics[1]["bm25_score"] is None
+    assert diagnostics[1]["dense_similarity"] == 0.25
+    assert "not calibrated confidence values" in report.as_markdown()
 
 
 def test_relevance_labels_must_exist_in_corpus():
@@ -267,8 +317,43 @@ def test_new_benchmark_schema_loads_and_corpus_hashes_match():
         benchmark.cases,
         [chunk.metadata.get("chunk_id") for chunk in chunks],
     )
-    assert len(benchmark.cases) == 13
-    assert sum(case.answerability == "unanswerable" for case in benchmark.cases) == 2
+    assert len(benchmark.cases) == 17
+    assert benchmark.schema_version == "1.1"
+    assert sum(case.answerability == "answerable" for case in benchmark.cases) == 10
+    assert sum(case.answerability == "ambiguous" for case in benchmark.cases) == 1
+    assert sum(case.answerability == "unanswerable" for case in benchmark.cases) == 4
+    assert sum(case.answerability == "out_of_domain" for case in benchmark.cases) == 2
+    assert any(
+        case.question == "What is the fastest animal in the world?"
+        and case.answerability == "out_of_domain"
+        for case in benchmark.cases
+    )
+
+
+def test_bm25_benchmark_measures_unanswerable_and_out_of_domain_retrieval():
+    root = Path(__file__).resolve().parents[1]
+    benchmark, chunks, corpus_chunk_ids = run_evaluation.load_benchmark_corpus(root)
+    settings = _settings(None)
+    retriever, backend = run_evaluation._build_retriever("bm25", chunks, settings)
+    report = evaluate_retrieval(
+        retriever,
+        benchmark.cases,
+        top_k=settings.top_k,
+        corpus_chunk_ids=corpus_chunk_ids,
+        configuration=run_evaluation._evaluation_configuration(
+            "bm25", backend, settings, benchmark
+        ),
+    )
+    results = {case.case_id: case for case in report.cases}
+
+    assert results["common-word-weak-match"].retrieved_chunk_ids
+    assert results["fastest-animal-out-of-domain"].retrieved_chunk_ids
+    assert results["common-word-weak-match"].precision_at_k is None
+    assert report.unanswerable_with_results_count == report.unanswerable_case_count
+    assert report.out_of_domain_with_results_count == report.out_of_domain_case_count
+    assert results["fastest-animal-out-of-domain"].retrieval_diagnostics[0][
+        "bm25_score"
+    ] is not None
 
 
 def test_empty_benchmark_returns_zero_metrics_without_searching(tmp_path):
@@ -323,6 +408,68 @@ def test_bm25_runner_works_without_an_openai_key(monkeypatch, capsys):
     assert "Embedding model: **none**" in output
 
 
+def test_bm25_runner_exports_incomplete_privacy_safe_abstention_template(
+    tmp_path, monkeypatch, capsys
+):
+    settings = _settings(None)
+    monkeypatch.setattr(
+        run_evaluation.Settings,
+        "from_environment",
+        classmethod(lambda cls: settings),
+    )
+    template_path = tmp_path / "review-required.json"
+
+    run_evaluation.main(
+        [
+            "--mode",
+            "bm25",
+            "--abstention-template",
+            str(template_path),
+        ]
+    )
+
+    template = json.loads(template_path.read_text(encoding="utf-8"))
+    serialized = json.dumps(template)
+    assert template["dataset_status"] == "review_required"
+    assert template["retrieval_configuration"]["mode"] == "bm25"
+    assert len(template["cases"]) == 17
+    assert all(case["split"] == "" for case in template["cases"])
+    assert all(case["evidence_sufficient"] is None for case in template["cases"])
+    assert all(
+        passage["relevance"] is None
+        for case in template["cases"]
+        for passage in case["passages"]
+    )
+    assert "What is the fastest animal in the world?" not in serialized
+    assert "Deployment & Evidence Workspace" not in serialized
+    assert "review-required" in capsys.readouterr().out
+
+
+def test_hybrid_runner_supports_deterministic_offline_fake_embeddings(
+    monkeypatch, capsys
+):
+    settings = _settings(None)
+    monkeypatch.setattr(
+        run_evaluation.Settings,
+        "from_environment",
+        classmethod(lambda cls: settings),
+    )
+    monkeypatch.setattr(
+        run_evaluation,
+        "OpenAIEmbeddings",
+        lambda **kwargs: pytest.fail("offline hybrid mode must not initialize OpenAI"),
+    )
+
+    run_evaluation.main(["--mode", "hybrid", "--offline-fake-embeddings"])
+
+    output = capsys.readouterr().out
+    assert "Retrieval mode: **hybrid**" in output
+    assert "Embedding model: **offline-hash-v1**" in output
+    assert "fastest-animal-out-of-domain" in output
+    assert "BM25 raw score" in output
+    assert "Fused RRF score" in output
+
+
 def test_dense_only_filters_bm25_only_results_and_uses_dense_rank_order():
     backend = StubDenseBackend(
         [
@@ -345,6 +492,7 @@ def test_dense_only_filters_bm25_only_results_and_uses_dense_rank_order():
                 vector_rank=2,
                 bm25_rank=1,
                 bm25_score=4.0,
+                dense_similarity=0.6,
             ),
             RetrievedChunk(
                 document=Document(
@@ -369,6 +517,7 @@ def test_dense_only_filters_bm25_only_results_and_uses_dense_rank_order():
     ]
     assert all(result.bm25_rank is None for result in results)
     assert all(result.bm25_score == 0 for result in results)
+    assert results[1].dense_similarity == 0.6
 
 
 def test_dense_and_hybrid_modes_require_provider_credentials():

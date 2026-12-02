@@ -153,3 +153,25 @@ def test_openai_embeddings_receives_timeout_and_existing_retry_count(monkeypatch
 
     assert captured["timeout"] == 37
     assert captured["max_retries"] == 2
+
+
+def test_abstention_rollout_defaults_to_disabled_and_validates_mode(monkeypatch):
+    monkeypatch.delenv("ABSTENTION_MODE", raising=False)
+    monkeypatch.delenv("ABSTENTION_ARTIFACT_PATH", raising=False)
+    monkeypatch.delenv("ABSTENTION_ARTIFACT_SHA256", raising=False)
+    settings = Settings.from_environment()
+    assert settings.abstention_mode == "disabled"
+    assert settings.abstention_artifact_path is None
+    assert settings.abstention_artifact_sha256 is None
+
+    monkeypatch.setenv("ABSTENTION_MODE", "shadow")
+    monkeypatch.setenv("ABSTENTION_ARTIFACT_PATH", "reviewed.json")
+    monkeypatch.setenv("ABSTENTION_ARTIFACT_SHA256", "a" * 64)
+    settings = Settings.from_environment()
+    assert settings.abstention_mode == "shadow"
+    assert settings.abstention_artifact_path == "reviewed.json"
+    assert settings.abstention_artifact_sha256 == "a" * 64
+
+    monkeypatch.setenv("ABSTENTION_MODE", "unknown")
+    with pytest.raises(ValueError, match="ABSTENTION_MODE must be"):
+        Settings.from_environment()

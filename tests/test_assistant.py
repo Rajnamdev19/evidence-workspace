@@ -214,6 +214,54 @@ def test_assistant_uses_labelled_extractive_fallback_without_openai():
     assert "[S1]" in result.answer
 
 
+def test_disabled_mode_extracts_fallback_for_original_question_after_rewrite():
+    retriever = HybridRetriever(
+        [
+            Document(
+                page_content=(
+                    "The application is deployed on Streamlit Cloud. "
+                    "The application is stored in the workspace. "
+                    "The stored path is /tmp/uploads."
+                ),
+                metadata={"source": "deployment.md", "page": 1, "chunk_index": 0},
+            )
+        ],
+        FakeEmbeddings(),
+        top_k=1,
+    )
+    settings = Settings(
+        openai_api_key="test-key",
+        chat_model="test-chat",
+        embeddings_model="test-embedding",
+        chunk_size=1_000,
+        chunk_overlap=150,
+        top_k=1,
+        max_file_size_mb=10,
+        max_files=10,
+        max_chunks=100,
+        temperature=0.0,
+        app_access_code=None,
+    )
+
+    class RewriteThenFail:
+        calls = 0
+
+        def invoke(self, _messages):
+            self.calls += 1
+            if self.calls == 1:
+                return AIMessage(content="Where is the application stored?")
+            raise RuntimeError("offline")
+
+    result = RAGAssistant(retriever, settings, llm=RewriteThenFail()).answer(
+        "Where is it deployed?",
+        history=[{"role": "user", "content": "Tell me about deployment."}],
+    )
+
+    assert result.standalone_query == "Where is the application stored?"
+    assert "deployed on Streamlit Cloud" in result.answer
+    assert "/tmp/uploads" not in result.answer
+
+
 @pytest.mark.parametrize("content", ["", " \t\n "])
 def test_assistant_uses_extractive_fallback_for_empty_llm_response(content):
     assistant = _assistant_with_response(AIMessage(content=content))

@@ -8,15 +8,17 @@ from typing import Any, Iterable
 def record_from_result(result: Any) -> dict[str, Any]:
     """Convert an AnswerResult into a JSON-friendly metrics record."""
 
-    return {
+    record = {
         "latency_ms": round(float(result.latency_ms), 2),
         "retrieved_chunks": len(result.sources),
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
-        "standalone_query": result.standalone_query,
         "generation_mode": result.generation_mode,
         "answer_status": result.answer_status,
     }
+    if result.abstention is not None:
+        record["abstention"] = dict(result.abstention)
+    return record
 
 
 def summarize(records: Iterable[dict[str, Any]]) -> dict[str, Any]:

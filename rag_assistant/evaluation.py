@@ -12,11 +12,12 @@ from typing import Any, Iterable, Literal, Mapping, Protocol
 
 from .retrieval import RetrievedChunk
 
-Answerability = Literal["answerable", "ambiguous", "unanswerable"]
+Answerability = Literal["answerable", "ambiguous", "unanswerable", "out_of_domain"]
 _EXPECTED_ACTIONS: dict[str, str] = {
     "answerable": "answer",
     "ambiguous": "clarify",
     "unanswerable": "abstain",
+    "out_of_domain": "abstain",
 }
 
 
@@ -57,9 +58,11 @@ class CaseResult:
     first_relevant_rank: int | None
     retrieved_chunk_ids: list[str]
     retrieved_sources: list[str]
+    retrieval_diagnostics: list[dict[str, Any]]
     relevant_chunk_count: int
     retrieved_relevant_count: int
     reciprocal_rank: float | None
+    precision_at_k: float | None
     recall_at_k: float | None
     ndcg_at_k: float | None
     latency_ms: float
@@ -70,6 +73,7 @@ class MetricSummary:
     case_count: int
     hit_rate: float
     mean_reciprocal_rank: float
+    mean_precision_at_k: float
     mean_recall_at_k: float
     mean_ndcg_at_k: float
 
@@ -78,6 +82,7 @@ class MetricSummary:
             "case_count": self.case_count,
             "hit_rate": round(self.hit_rate, 4),
             "mrr": round(self.mean_reciprocal_rank, 4),
+            f"precision_at_{top_k}": round(self.mean_precision_at_k, 4),
             f"recall_at_{top_k}": round(self.mean_recall_at_k, 4),
             f"ndcg_at_{top_k}": round(self.mean_ndcg_at_k, 4),
         }
@@ -89,12 +94,16 @@ class EvaluationReport:
     top_k: int
     hit_rate: float
     mean_reciprocal_rank: float
+    mean_precision_at_k: float
     mean_recall_at_k: float
     mean_ndcg_at_k: float
     mean_latency_ms: float
     answerable_metrics: MetricSummary
     ambiguous_metrics: MetricSummary
     unanswerable_case_count: int
+    unanswerable_with_results_count: int
+    out_of_domain_case_count: int
+    out_of_domain_with_results_count: int
     configuration: Mapping[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -106,8 +115,12 @@ class EvaluationReport:
             "answerable_case_count": self.answerable_metrics.case_count,
             "ambiguous_case_count": self.ambiguous_metrics.case_count,
             "unanswerable_case_count": self.unanswerable_case_count,
+            "unanswerable_with_results_count": self.unanswerable_with_results_count,
+            "out_of_domain_case_count": self.out_of_domain_case_count,
+            "out_of_domain_with_results_count": self.out_of_domain_with_results_count,
             "hit_rate": round(self.hit_rate, 4),
             "mrr": round(self.mean_reciprocal_rank, 4),
+            f"precision_at_{self.top_k}": round(self.mean_precision_at_k, 4),
             f"recall_at_{self.top_k}": round(self.mean_recall_at_k, 4),
             f"ndcg_at_{self.top_k}": round(self.mean_ndcg_at_k, 4),
             "mean_latency_ms": round(self.mean_latency_ms, 2),
@@ -121,7 +134,28 @@ class EvaluationReport:
             "by_answerability": {
                 "answerable": self.answerable_metrics.as_dict(top_k=self.top_k),
                 "ambiguous": self.ambiguous_metrics.as_dict(top_k=self.top_k),
-                "unanswerable": {"case_count": self.unanswerable_case_count},
+                "unanswerable": {
+                    "case_count": self.unanswerable_case_count,
+                    "with_results": self.unanswerable_with_results_count,
+                    "retrieval_rate": round(
+                        self.unanswerable_with_results_count
+                        / self.unanswerable_case_count,
+                        4,
+                    )
+                    if self.unanswerable_case_count
+                    else 0.0,
+                },
+                "out_of_domain": {
+                    "case_count": self.out_of_domain_case_count,
+                    "with_results": self.out_of_domain_with_results_count,
+                    "retrieval_rate": round(
+                        self.out_of_domain_with_results_count
+                        / self.out_of_domain_case_count,
+                        4,
+                    )
+                    if self.out_of_domain_case_count
+                    else 0.0,
+                },
             },
             "cases": [
                 {
@@ -132,6 +166,7 @@ class EvaluationReport:
                     "first_relevant_rank": case.first_relevant_rank,
                     "retrieved_chunk_ids": case.retrieved_chunk_ids,
                     "retrieved_sources": case.retrieved_sources,
+                    "retrieval_diagnostics": case.retrieval_diagnostics,
                     "relevant_chunk_count": case.relevant_chunk_count,
                     "retrieved_relevant_count": case.retrieved_relevant_count,
                     "mrr": (
@@ -142,6 +177,11 @@ class EvaluationReport:
                     f"recall_at_{self.top_k}": (
                         round(case.recall_at_k, 4)
                         if case.recall_at_k is not None
+                        else None
+                    ),
+                    f"precision_at_{self.top_k}": (
+                        round(case.precision_at_k, 4)
+                        if case.precision_at_k is not None
                         else None
                     ),
                     f"ndcg_at_{self.top_k}": (
@@ -206,9 +246,11 @@ class EvaluationReport:
                 f"**{self.answerable_metrics.case_count + self.ambiguous_metrics.case_count}** "
                 f"(answerable: {self.answerable_metrics.case_count}; "
                 f"ambiguous: {self.ambiguous_metrics.case_count}; "
-                f"unanswerable excluded: {self.unanswerable_case_count})",
+                f"unsupported excluded: {self.unanswerable_case_count}; "
+                f"out-of-domain excluded: {self.out_of_domain_case_count})",
                 f"- Hit rate@{self.top_k}: **{self.hit_rate:.1%}**",
                 f"- MRR: **{self.mean_reciprocal_rank:.3f}**",
+                f"- Precision@{self.top_k}: **{self.mean_precision_at_k:.3f}**",
                 f"- Recall@{self.top_k}: **{self.mean_recall_at_k:.3f}**",
                 f"- nDCG@{self.top_k}: **{self.mean_ndcg_at_k:.3f}**",
                 f"- Mean search latency: **{self.mean_latency_ms:.1f} ms**",
@@ -217,8 +259,8 @@ class EvaluationReport:
                 "",
                 "## Metrics by answerability",
                 "",
-                "| Group | Cases | Hit rate | MRR | Recall | nDCG |",
-                "|---|---:|---:|---:|---:|---:|",
+                "| Group | Cases | Hit rate | MRR | Precision | Recall | nDCG |",
+                "|---|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for label, metrics in (
@@ -228,27 +270,91 @@ class EvaluationReport:
             lines.append(
                 f"| {label} | {metrics.case_count} | {metrics.hit_rate:.1%} | "
                 f"{metrics.mean_reciprocal_rank:.3f} | "
+                f"{metrics.mean_precision_at_k:.3f} | "
                 f"{metrics.mean_recall_at_k:.3f} | {metrics.mean_ndcg_at_k:.3f} |"
             )
         lines.extend(
             [
                 "",
-                "| Case | Type | Hit | First relevant rank | Recall | nDCG | Sources |",
-                "|---|---|---:|---:|---:|---:|---|",
+                "| Case | Type | Hit | First relevant rank | Precision | Recall | nDCG | Sources |",
+                "|---|---|---:|---:|---:|---:|---:|---|",
             ]
         )
         for case in self.cases:
             sources = ", ".join(case.retrieved_sources[:3]) or "—"
             hit = "—" if case.recall_at_k is None else ("yes" if case.hit else "no")
             rank = case.first_relevant_rank or "—"
+            precision = (
+                "—"
+                if case.precision_at_k is None
+                else f"{case.precision_at_k:.3f}"
+            )
             recall = (
                 "—" if case.recall_at_k is None else f"{case.recall_at_k:.3f}"
             )
             ndcg = "—" if case.ndcg_at_k is None else f"{case.ndcg_at_k:.3f}"
             lines.append(
                 f"| {case.case_id} | {case.answerability} | {hit} | {rank} | "
-                f"{recall} | {ndcg} | {sources} |"
+                f"{precision} | {recall} | {ndcg} | {sources} |"
             )
+        lines.extend(
+            [
+                "",
+                "## Non-answerable retrieval coverage",
+                "",
+                "| Group | Cases | Returned results | Retrieval rate |",
+                "|---|---:|---:|---:|",
+                f"| Unsupported | {self.unanswerable_case_count} | "
+                f"{self.unanswerable_with_results_count} | "
+                f"{self.unanswerable_with_results_count / self.unanswerable_case_count:.1%}"
+                if self.unanswerable_case_count
+                else "| Unsupported | 0 | 0 | 0.0% |",
+                f"| Out of domain | {self.out_of_domain_case_count} | "
+                f"{self.out_of_domain_with_results_count} | "
+                f"{self.out_of_domain_with_results_count / self.out_of_domain_case_count:.1%}"
+                if self.out_of_domain_case_count
+                else "| Out of domain | 0 | 0 | 0.0% |",
+                "",
+                "## Per-result retrieval diagnostics",
+                "",
+                "| Case | Rank | Labeled relevant | Chunk ID | BM25 rank | "
+                "BM25 raw score | Dense rank | Dense similarity | Fused RRF score |",
+                "|---|---:|:---:|---|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for case in self.cases:
+            for diagnostic in case.retrieval_diagnostics:
+                bm25_rank = diagnostic["bm25_rank"]
+                bm25_score = diagnostic["bm25_score"]
+                dense_rank = diagnostic["dense_rank"]
+                dense_similarity = diagnostic["dense_similarity"]
+                fused_rrf_score = diagnostic["fused_rrf_score"]
+                bm25_rank_value = str(bm25_rank) if bm25_rank is not None else "—"
+                bm25_value = f"{bm25_score:.8f}" if bm25_score is not None else "—"
+                dense_rank_value = str(dense_rank) if dense_rank is not None else "—"
+                dense_value = (
+                    f"{dense_similarity:.8f}"
+                    if dense_similarity is not None
+                    else "—"
+                )
+                rrf_value = (
+                    f"{fused_rrf_score:.8f}"
+                    if fused_rrf_score is not None
+                    else "—"
+                )
+                lines.append(
+                    f"| {case.case_id} | {diagnostic['rank']} | "
+                    f"{'yes' if diagnostic['labeled_relevant'] else 'no'} | "
+                    f"`{diagnostic['chunk_id']}` | {bm25_rank_value} | "
+                    f"{bm25_value} | {dense_rank_value} | {dense_value} | {rrf_value} |"
+                )
+        lines.extend(
+            [
+                "",
+                "BM25 scores and dense similarities are retrieval signals, not "
+                "calibrated confidence values. Fused RRF scores are rank-based.",
+            ]
+        )
         return "\n".join(lines)
 
 
@@ -266,9 +372,11 @@ def _validate_case(case: EvaluationCase) -> None:
             raise ValueError(
                 f"case {case.case_id!r} has invalid relevance grade for {chunk_id!r}"
             )
-    if case.answerability == "unanswerable" and case.relevant_chunks:
-        raise ValueError(f"unanswerable case {case.case_id!r} must have no relevance labels")
-    if case.answerability != "unanswerable" and not case.relevant_chunks:
+    if case.answerability in {"unanswerable", "out_of_domain"} and case.relevant_chunks:
+        raise ValueError(
+            f"non-answerable case {case.case_id!r} must have no relevance labels"
+        )
+    if case.answerability in {"answerable", "ambiguous"} and not case.relevant_chunks:
         raise ValueError(f"case {case.case_id!r} requires at least one relevance label")
 
 
@@ -278,8 +386,8 @@ def load_evaluation_benchmark(path: str | Path) -> EvaluationBenchmark:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("benchmark must be a JSON object")
-    if raw.get("schema_version") != "1.0":
-        raise ValueError("unsupported benchmark schema_version; expected '1.0'")
+    if raw.get("schema_version") not in {"1.0", "1.1"}:
+        raise ValueError("unsupported benchmark schema_version; expected '1.0' or '1.1'")
 
     chunk_size = raw.get("chunk_size")
     chunk_overlap = raw.get("chunk_overlap")
@@ -392,7 +500,7 @@ def load_evaluation_benchmark(path: str | Path) -> EvaluationBenchmark:
         cases.append(case)
 
     return EvaluationBenchmark(
-        schema_version="1.0",
+        schema_version=raw["schema_version"],
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
         fixture_location=fixture_location,
@@ -476,6 +584,11 @@ def _summarize(results: Iterable[CaseResult]) -> MetricSummary:
         mean_reciprocal_rank=(
             sum(result.reciprocal_rank or 0.0 for result in scored) / count if count else 0.0
         ),
+        mean_precision_at_k=(
+            sum(result.precision_at_k or 0.0 for result in scored) / count
+            if count
+            else 0.0
+        ),
         mean_recall_at_k=(
             sum(result.recall_at_k or 0.0 for result in scored) / count if count else 0.0
         ),
@@ -533,12 +646,42 @@ def evaluate_retrieval(
         first_relevant_rank = (
             retrieved_ids.index(matched_ids[0]) + 1 if matched_ids else None
         )
-        is_scored = case.answerability != "unanswerable"
+        is_scored = case.answerability in {"answerable", "ambiguous"}
         reciprocal_rank = (
             1 / first_relevant_rank if first_relevant_rank else 0.0
         ) if is_scored else None
+        precision = len(matched_ids) / top_k if is_scored else None
         recall = len(matched_ids) / len(relevant) if is_scored else None
         ndcg = _ndcg_at_k(relevant, retrieved_ids, top_k) if is_scored else None
+        retrieval_mode = (
+            configuration.get("retrieval_mode") if configuration is not None else None
+        )
+        diagnostics = [
+            {
+                "rank": rank,
+                "chunk_id": chunk.document.metadata["chunk_id"],
+                "labeled_relevant": chunk.document.metadata["chunk_id"] in relevant,
+                "bm25_rank": chunk.bm25_rank,
+                "bm25_score": (
+                    round(float(chunk.bm25_score), 8)
+                    if chunk.bm25_rank is not None
+                    else None
+                ),
+                "dense_rank": chunk.vector_rank,
+                "dense_similarity": (
+                    round(float(chunk.dense_similarity), 8)
+                    if chunk.dense_similarity is not None
+                    else None
+                ),
+                "retrieval_score": round(float(chunk.score), 8),
+                "fused_rrf_score": (
+                    round(float(chunk.score), 8)
+                    if retrieval_mode == "hybrid"
+                    else None
+                ),
+            }
+            for rank, chunk in enumerate(chunks, start=1)
+        ]
         latencies.append(latency_ms)
         results.append(
             CaseResult(
@@ -549,9 +692,11 @@ def evaluate_retrieval(
                 first_relevant_rank=first_relevant_rank,
                 retrieved_chunk_ids=retrieved_ids,
                 retrieved_sources=[chunk.source for chunk in chunks],
+                retrieval_diagnostics=diagnostics,
                 relevant_chunk_count=len(relevant),
                 retrieved_relevant_count=len(matched_ids),
                 reciprocal_rank=reciprocal_rank,
+                precision_at_k=precision,
                 recall_at_k=recall,
                 ndcg_at_k=ndcg,
                 latency_ms=latency_ms,
@@ -568,17 +713,32 @@ def evaluate_retrieval(
     unanswerable_count = sum(
         result.answerability == "unanswerable" for result in results
     )
+    unanswerable_with_results_count = sum(
+        result.answerability == "unanswerable" and bool(result.retrieved_chunk_ids)
+        for result in results
+    )
+    out_of_domain_count = sum(
+        result.answerability == "out_of_domain" for result in results
+    )
+    out_of_domain_with_results_count = sum(
+        result.answerability == "out_of_domain" and bool(result.retrieved_chunk_ids)
+        for result in results
+    )
     return EvaluationReport(
         cases=results,
         top_k=top_k,
         hit_rate=overall_metrics.hit_rate,
         mean_reciprocal_rank=overall_metrics.mean_reciprocal_rank,
+        mean_precision_at_k=overall_metrics.mean_precision_at_k,
         mean_recall_at_k=overall_metrics.mean_recall_at_k,
         mean_ndcg_at_k=overall_metrics.mean_ndcg_at_k,
         mean_latency_ms=sum(latencies) / len(latencies) if latencies else 0.0,
         answerable_metrics=answerable_metrics,
         ambiguous_metrics=ambiguous_metrics,
         unanswerable_case_count=unanswerable_count,
+        unanswerable_with_results_count=unanswerable_with_results_count,
+        out_of_domain_case_count=out_of_domain_count,
+        out_of_domain_with_results_count=out_of_domain_with_results_count,
         configuration=configuration,
     )
 

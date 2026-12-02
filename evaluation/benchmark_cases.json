@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "chunk_size": 1000,
   "chunk_overlap": 150,
   "fixture_location": "evaluation/fixtures/technical_identifiers.md",
@@ -254,6 +254,58 @@
       "required_facts": [
         "No held-out external Recall@5 result is provided.",
         "Do not fabricate an evaluation score."
+      ],
+      "expected_action": "abstain"
+    },
+    {
+      "id": "openai-costs-per-document",
+      "question": "What OpenAI API cost does each uploaded document incur?",
+      "tags": ["unanswerable", "lexical-overlap", "provider-cost"],
+      "answerability": "unanswerable",
+      "relevant_chunks": [],
+      "reference_answer": "The provided documents do not report an OpenAI API cost per uploaded document.",
+      "required_facts": [
+        "No per-document OpenAI API cost is provided.",
+        "Do not infer a cost from the presence of OpenAI configuration."
+      ],
+      "expected_action": "abstain"
+    },
+    {
+      "id": "common-word-weak-match",
+      "question": "What is the user's name?",
+      "tags": ["unanswerable", "common-words", "weak-lexical-match"],
+      "answerability": "unanswerable",
+      "relevant_chunks": [],
+      "reference_answer": "The documents do not identify a user's name.",
+      "required_facts": [
+        "No user's name is given in the corpus.",
+        "Do not infer an identity from generic references to a user."
+      ],
+      "expected_action": "abstain"
+    },
+    {
+      "id": "fastest-animal-out-of-domain",
+      "question": "What is the fastest animal in the world?",
+      "tags": ["out-of-domain", "unrelated", "live-failure-case"],
+      "answerability": "out_of_domain",
+      "relevant_chunks": [],
+      "reference_answer": "The indexed project documents contain no evidence about animal speed.",
+      "required_facts": [
+        "The indexed documents do not cover animal speeds.",
+        "Do not answer from general knowledge."
+      ],
+      "expected_action": "abstain"
+    },
+    {
+      "id": "sourdough-out-of-domain",
+      "question": "How do I bake sourdough bread?",
+      "tags": ["out-of-domain", "unrelated"],
+      "answerability": "out_of_domain",
+      "relevant_chunks": [],
+      "reference_answer": "The indexed project documents contain no sourdough baking instructions.",
+      "required_facts": [
+        "The indexed documents do not cover sourdough baking.",
+        "Do not answer from general knowledge."
       ],
       "expected_action": "abstain"
     }

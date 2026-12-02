@@ -1150,12 +1150,15 @@ def _render_message(
         if metrics:
             mode = metrics.get("generation_mode", "openai")
             answer_status = metrics.get("answer_status", "answered")
-            if answer_status == "abstained":
-                mode_label = (
-                    "No evidence retrieved"
-                    if mode == "retrieval_only"
-                    else "Model abstained"
-                )
+            if answer_status == "clarification":
+                mode_label = "Clarification requested"
+            elif answer_status == "abstained":
+                if mode == "retrieval_only":
+                    mode_label = "No evidence retrieved"
+                elif mode == "abstention_gate":
+                    mode_label = "Evidence gate abstained"
+                else:
+                    mode_label = "Model abstained"
             elif answer_status == "evidence_only":
                 mode_label = "Extractive fallback (evidence only)"
             else:

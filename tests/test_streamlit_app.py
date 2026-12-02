@@ -431,6 +431,38 @@ def test_answer_message_displays_compact_metadata(monkeypatch):
     )
 
 
+def test_gate_abstention_is_not_attributed_to_language_model(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("APP_ACCESS_CODE", "")
+    app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
+    app = AppTest.from_file(str(app_path)).run()
+    app.session_state["retriever"] = SimpleNamespace(
+        chunk_count=0,
+        vector_error=None,
+        vector_store=None,
+    )
+    app.session_state["messages"].append(
+        {
+            "role": "assistant",
+            "content": "The uploaded documents do not provide enough evidence.",
+            "sources": [],
+            "metrics": {
+                "retrieved_chunks": 0,
+                "latency_ms": 1,
+                "generation_mode": "abstention_gate",
+                "answer_status": "abstained",
+            },
+        }
+    )
+
+    app.run()
+
+    assert not app.exception
+    markdown = [text.value for text in app.markdown]
+    assert any("Evidence gate abstained" in text for text in markdown)
+    assert not any("Model abstained" in text for text in markdown)
+
+
 def test_development_mode_without_access_code_remains_usable(monkeypatch):
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("APP_ACCESS_CODE", "")

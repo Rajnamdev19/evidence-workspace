@@ -124,6 +124,9 @@ place them in Docker build arguments or image layers.
 | `MAX_CHUNKS` | `6000` | Maximum chunks created for an index. |
 | `TEMPERATURE` | `0` | OpenAI generation temperature, bounded from 0 to 1. |
 | `ALLOW_EXTRACTIVE_FALLBACK` | `true` | Return source excerpts when generation is unavailable. |
+| `ABSTENTION_MODE` | `disabled` | Rollout mode: `disabled`, `shadow`, or `enforce`; enforcement is not enabled by default. |
+| `ABSTENTION_ARTIFACT_PATH` | unset | Path to a validated mode-specific artifact. |
+| `ABSTENTION_ARTIFACT_SHA256` | unset | Externally pinned SHA-256 of the exact artifact bytes; required to load an artifact, and mandatory for enforcement. |
 
 Set `APP_ENV=production` and configure a non-empty `APP_ACCESS_CODE` for a
 production deployment. Do not put that code in an image, Dockerfile, build
@@ -136,24 +139,51 @@ application before ingestion, but after Streamlit has received the files.
 Configure hosting or reverse-proxy ingress limits as well; application
 validation does not constrain transfer-time memory use.
 
+Abstention enforcement is not currently approved: the bundled 17-case
+retrieval benchmark is too small and lacks independent sufficiency labels and
+grouped held-out data. Keep `ABSTENTION_MODE=disabled` unless a separately
+reviewed dataset produces a held-out-validated artifact for the exact retrieval
+mode, embedding model, top-K, chunking, and fusion settings. Shadow mode never
+blocks answers; enforce mode refuses to start without a valid matching
+artifact. See [docs/evaluation.md](docs/evaluation.md#abstention-calibration-and-evaluation)
+for the calibration protocol.
+
+The calibration CLI prints the artifact's exact SHA-256 after writing it.
+Deploy that value separately as `ABSTENTION_ARTIFACT_SHA256`; do not store the
+pin inside the artifact itself. Both the artifact path and digest must be
+available before enforcement can start.
+
 ## Evaluation methodology
 
 The active retrieval benchmark is
 [evaluation/benchmark_cases.json](evaluation/benchmark_cases.json). It contains
-13 questions over three bundled Markdown files with corpus hashes and
+17 questions over three bundled Markdown files with corpus hashes and
 chunk-level relevance labels. Run it with:
 
 ```bash
 python scripts/run_evaluation.py --mode bm25
 python scripts/run_evaluation.py --mode dense
 python scripts/run_evaluation.py --mode hybrid
+python scripts/run_evaluation.py --mode hybrid --offline-fake-embeddings
 ```
 
 BM25 mode does not require an API key. Dense and hybrid modes require
-`OPENAI_API_KEY`; hybrid is the default mode. Reports include Hit Rate@K, MRR,
-Recall@K, nDCG@K, per-case results, and mean retrieval latency. Latency measures
-the retriever search operation, including query embedding where applicable,
-and excludes index construction. No benchmark scores are claimed here.
+`OPENAI_API_KEY`; hybrid is the default mode. The optional fake-embedding mode
+exercises the hybrid path with deterministic lexical hash vectors, not a
+semantic embedding model. Reports include Hit Rate@K, Precision@K, Recall@K,
+MRR, nDCG@K, per-result BM25/dense/RRF signals, and mean retrieval latency.
+Unsupported and out-of-domain query result rates are reported separately.
+Scores are retrieval signals, not calibrated confidence values; no rejection
+threshold is applied by the benchmark runner. Latency measures retriever search, including query
+embedding where applicable, and excludes index construction. No benchmark
+scores are claimed here.
+
+Add `--abstention-template <path>` to export numeric diagnostics from the same
+retrieval run for human annotation. The template contains no raw question or
+passage text and is deliberately incomplete; it cannot be used for calibration
+until labels, query-family groups, and held-out splits are independently
+reviewed. The bundled corpus and offline hash embeddings are not valid
+production calibration data.
 
 Retrieval metrics do not establish answer correctness or faithfulness.
 Citation-label validity does not establish that a passage supports the claim
@@ -209,6 +239,11 @@ Streamlit Community Cloud, configure `APP_ENV="production"` and a non-empty
 `APP_ACCESS_CODE` under **Settings → Secrets**, then confirm the deployed app
 loads. The Docker image health check applies to Docker containers, not that
 Cloud deployment workflow.
+Keep `ABSTENTION_MODE="disabled"` on Streamlit Community Cloud unless a
+reviewed, held-out-validated artifact is supplied at an available
+`ABSTENTION_ARTIFACT_PATH`, its separately pinned
+`ABSTENTION_ARTIFACT_SHA256`, and a matching deployed retrieval configuration.
+No calibration artifact is included or approved for this repository.
 
 The base image is pinned to a multi-platform manifest digest. Refresh that
 digest deliberately when updating the Python base image. Python dependencies

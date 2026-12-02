@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 _DEFAULT_STREAMLIT_MAX_UPLOAD_SIZE_MB = 10
 DEFAULT_OPENAI_TIMEOUT_SECONDS = 60
@@ -90,6 +90,9 @@ class Settings:
     openai_timeout_seconds: int = DEFAULT_OPENAI_TIMEOUT_SECONDS
     app_env: str = "development"
     max_total_upload_mb: int = DEFAULT_MAX_TOTAL_UPLOAD_MB
+    abstention_mode: Literal["disabled", "shadow", "enforce"] = "disabled"
+    abstention_artifact_path: str | None = None
+    abstention_artifact_sha256: str | None = None
 
     @property
     def has_api_key(self) -> bool:
@@ -116,6 +119,15 @@ class Settings:
             app_env = "development"
         if app_env not in {"development", "production"}:
             raise ValueError("APP_ENV must be either 'development' or 'production'.")
+        abstention_mode = str(_read_setting("ABSTENTION_MODE", "disabled")).strip().lower()
+        if abstention_mode not in {"disabled", "shadow", "enforce"}:
+            raise ValueError(
+                "ABSTENTION_MODE must be 'disabled', 'shadow', or 'enforce'."
+            )
+        artifact_path = _read_setting("ABSTENTION_ARTIFACT_PATH")
+        artifact_path = str(artifact_path).strip() if artifact_path else None
+        artifact_sha256 = _read_setting("ABSTENTION_ARTIFACT_SHA256")
+        artifact_sha256 = str(artifact_sha256).strip() if artifact_sha256 else None
 
         chunk_size = _as_int("CHUNK_SIZE", 1_000, minimum=256)
         chunk_overlap = _as_int("CHUNK_OVERLAP", 150, minimum=0)
@@ -151,4 +163,7 @@ class Settings:
                 minimum=1,
             ),
             app_env=app_env,
+            abstention_mode=abstention_mode,
+            abstention_artifact_path=artifact_path or None,
+            abstention_artifact_sha256=artifact_sha256 or None,
         )

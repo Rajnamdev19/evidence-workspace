@@ -51,6 +51,7 @@ class RetrievedChunk:
     vector_rank: int | None = None
     bm25_rank: int | None = None
     bm25_score: float = 0.0
+    dense_similarity: float | None = None
 
     @property
     def source(self) -> str:
@@ -175,10 +176,12 @@ class HybridRetriever:
 
         vector_ranks: dict[str, int] = {}
         vector_documents: dict[str, Document] = {}
-        for rank, (document, _distance) in enumerate(vector_results, start=1):
+        vector_similarities: dict[str, float] = {}
+        for rank, (document, similarity) in enumerate(vector_results, start=1):
             key = _document_key(document)
             vector_ranks.setdefault(key, rank)
             vector_documents.setdefault(key, document)
+            vector_similarities.setdefault(key, similarity)
 
         query_tokens = list(dict.fromkeys(_tokenize(query)))
         bm25_scores = self._bm25.get_scores(query_tokens)
@@ -219,6 +222,7 @@ class HybridRetriever:
                 vector_rank=vector_rank,
                 bm25_rank=bm25_rank,
                 bm25_score=bm25_score_by_key.get(key, 0.0),
+                dense_similarity=vector_similarities.get(key),
             )
 
         ranked = sorted(

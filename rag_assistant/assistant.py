@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -9,6 +10,13 @@ from typing import Any, Iterable, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .abstention import (
+    AbstentionError,
+    CalibratedAbstentionGate,
+    extract_retrieval_signals,
+    load_calibration_artifact,
+    retrieval_signature,
+)
 from .config import OPENAI_MAX_RETRIES, Settings
 from .retrieval import HybridRetriever, RetrievedChunk
 
@@ -18,6 +26,21 @@ class AssistantError(RuntimeError):
 
 
 _ABSTENTION_MARKER = "[[ABSTAIN]]"
+_FOLLOW_UP_REFERENCE = re.compile(
+    r"\b(?:the previous|the earlier|the same|above)\b|"
+    r"^\s*(?:(?:and|but)\s+)?(?:what about|how about)\s+"
+    r"(?:it|its|they|them|their|this|that|these|those|there)\b|"
+    r"^\s*(?:(?:and|but)\s+)?(?:it|its|they|them|their|this|that|these|"
+    r"those|there)\b|"
+    r"^\s*(?:(?:and|but)\s+)?(?:is|are|was|were|does|do|did|can|could|"
+    r"will|would|has|have)\s+(?:it|they|them|their|this|that|these|"
+    r"those|there|he|she|him|her)\b|"
+    r"^\s*(?:(?:and|but)\s+)?(?:what|how|where|when|why|who)\s+"
+    r"(?:is|are|was|were|does|do|did|can|could|will|would|has|have)\s+"
+    r"(?:it|they|them|their|this|that|these|those|there|he|she|him|her)\b",
+    re.IGNORECASE,
+)
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -30,22 +53,27 @@ class AnswerResult:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     generation_mode: str = "openai"
-    answer_status: Literal["answered", "abstained", "evidence_only"] = "answered"
+    answer_status: Literal[
+        "answered", "abstained", "evidence_only", "clarification"
+    ] = "answered"
+    abstention: dict[str, Any] | None = None
 
     def as_message(self) -> dict[str, Any]:
+        metrics = {
+            "latency_ms": round(self.latency_ms, 2),
+            "retrieved_chunks": len(self.sources),
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "generation_mode": self.generation_mode,
+            "answer_status": self.answer_status,
+        }
+        if self.abstention is not None:
+            metrics["abstention"] = dict(self.abstention)
         return {
             "role": "assistant",
             "content": self.answer,
             "sources": [source.as_dict() for source in self.sources],
-            "metrics": {
-                "latency_ms": round(self.latency_ms, 2),
-                "retrieved_chunks": len(self.sources),
-                "standalone_query": self.standalone_query,
-                "prompt_tokens": self.prompt_tokens,
-                "completion_tokens": self.completion_tokens,
-                "generation_mode": self.generation_mode,
-                "answer_status": self.answer_status,
-            },
+            "metrics": metrics,
         }
 
 
@@ -141,6 +169,33 @@ class RAGAssistant:
         self.settings = settings
         self.llm: Any | None = llm
         self.generation_error: str | None = None
+        self.abstention_gate: CalibratedAbstentionGate | None = None
+        self.abstention_setup_status: str | None = None
+
+        if settings.abstention_mode != "disabled":
+            artifact_path = settings.abstention_artifact_path
+            if not artifact_path:
+                self.abstention_setup_status = "artifact_missing"
+                if settings.abstention_mode == "enforce":
+                    raise AssistantError(
+                        "Enforced abstention requires ABSTENTION_ARTIFACT_PATH."
+                    )
+            else:
+                try:
+                    artifact = load_calibration_artifact(
+                        artifact_path,
+                        retrieval_signature(retriever, settings),
+                        expected_sha256=settings.abstention_artifact_sha256 or "",
+                    )
+                    self.abstention_gate = CalibratedAbstentionGate(artifact)
+                    self.abstention_setup_status = "ready"
+                except AbstentionError as exc:
+                    self.abstention_setup_status = "artifact_invalid"
+                    if settings.abstention_mode == "enforce":
+                        raise AssistantError(
+                            "Enforced abstention requires a valid artifact matching "
+                            "the active retrieval configuration."
+                        ) from exc
 
         if llm is not None:
             return
@@ -160,7 +215,88 @@ class RAGAssistant:
         except Exception as exc:
             self.generation_error = f"OpenAI initialization failed: {exc}"
 
+    def _abstention_decision(
+        self, query: str, chunks: list[RetrievedChunk]
+    ) -> dict[str, Any] | None:
+        mode = self.settings.abstention_mode
+        if mode == "disabled":
+            return None
+        gate = self.abstention_gate
+        if gate is None:
+            return {"mode": mode, "status": self.abstention_setup_status or "unavailable"}
+        try:
+            signature = retrieval_signature(self.retriever, self.settings)
+            if signature != gate.artifact["retrieval_configuration"]:
+                raise AbstentionError("retrieval configuration changed")
+            query_features, passage_features = extract_retrieval_signals(
+                query,
+                chunks,
+                mode=signature["mode"],
+                bm25_idf=self.retriever._bm25.idf,
+                top_k=self.settings.top_k,
+            )
+            decision = gate.decide(query_features, passage_features)
+        except Exception as exc:
+            if mode == "enforce":
+                raise AssistantError(
+                    "Enforced abstention cannot evaluate the active retrieval result."
+                ) from exc
+            logger.warning(
+                "Shadow abstention evaluation failed: %s", type(exc).__name__
+            )
+            return {"mode": mode, "status": "evaluation_failed"}
+        return {
+            "mode": mode,
+            "status": "scored",
+            "outcome": decision["outcome"],
+            "reason": decision["reason"],
+            "relevant_passage_indices": decision["relevant_passage_indices"],
+        }
+
+    @staticmethod
+    def _apply_abstention_metadata(
+        result: AnswerResult, metadata: dict[str, Any] | None
+    ) -> AnswerResult:
+        result.abstention = (
+            {
+                key: metadata[key]
+                for key in ("mode", "status", "outcome", "reason")
+                if key in metadata
+            }
+            if metadata is not None
+            else None
+        )
+        return result
+
+    def _enforced_gate_result(
+        self,
+        question: str,
+        standalone_query: str,
+        started: float,
+        decision: dict[str, Any],
+    ) -> AnswerResult:
+        ambiguous = decision.get("outcome") == "ambiguous"
+        return AnswerResult(
+            question=question,
+            standalone_query=standalone_query,
+            answer=(
+                "Please clarify the specific document or subject you are asking about."
+                if ambiguous
+                else (
+                    "The retrieved passages do not contain sufficiently relevant "
+                    "evidence to answer this question."
+                )
+            ),
+            sources=[],
+            latency_ms=(time.perf_counter() - started) * 1_000,
+            generation_mode="abstention_gate",
+            answer_status="clarification" if ambiguous else "abstained",
+            abstention=decision,
+        )
+
     def _rewrite_query(self, question: str, history: Iterable[dict[str, str]]) -> str:
+        if self.settings.abstention_mode == "enforce":
+            return question.strip()
         history_text = _format_history(history)
         if not history_text or self.llm is None:
             return question.strip()
@@ -246,15 +382,19 @@ class RAGAssistant:
         chunks: list[RetrievedChunk],
         started: float,
         reason: str,
+        abstention: dict[str, Any] | None = None,
+        *,
+        answer_query: str | None = None,
     ) -> AnswerResult:
         return AnswerResult(
             question=question,
             standalone_query=standalone_query,
-            answer=self._extractive_answer(question, chunks, reason),
+            answer=self._extractive_answer(answer_query or question, chunks, reason),
             sources=chunks,
             latency_ms=(time.perf_counter() - started) * 1_000,
             generation_mode="extractive_fallback",
             answer_status="evidence_only",
+            abstention=abstention,
         )
 
     def answer(
@@ -271,19 +411,76 @@ class RAGAssistant:
 
         started = time.perf_counter()
         standalone_query = self._rewrite_query(question, history)
+        if (
+            self.settings.abstention_mode == "enforce"
+            and _FOLLOW_UP_REFERENCE.search(question)
+        ):
+            return self._enforced_gate_result(
+                question,
+                question,
+                started,
+                {
+                    "mode": "enforce",
+                    "status": "clarification_required",
+                    "outcome": "ambiguous",
+                    "reason": "unresolved_follow_up_reference",
+                },
+            )
         chunks = self.retriever.search(standalone_query, top_k=self.settings.top_k)
+        abstention = self._abstention_decision(standalone_query, chunks)
+        if (
+            self.settings.abstention_mode == "enforce"
+            and abstention is not None
+            and abstention.get("outcome") != "sufficient"
+        ):
+            return self._enforced_gate_result(
+                question, standalone_query, started, abstention
+            )
+        answer_question = (
+            standalone_query
+            if self.settings.abstention_mode == "enforce"
+            else question
+        )
+        if (
+            self.settings.abstention_mode == "enforce"
+            and abstention is not None
+            and abstention.get("outcome") == "sufficient"
+        ):
+            relevant_indices = abstention.get("relevant_passage_indices")
+            if (
+                not isinstance(relevant_indices, list)
+                or not relevant_indices
+                or any(
+                    isinstance(index, bool)
+                    or not isinstance(index, int)
+                    or index < 0
+                    or index >= len(chunks)
+                    for index in relevant_indices
+                )
+            ):
+                raise AssistantError(
+                    "Enforced abstention returned an invalid evidence selection."
+                )
+            relevant_index_set = set(relevant_indices)
+            chunks = [
+                chunk for index, chunk in enumerate(chunks)
+                if index in relevant_index_set
+            ]
         if not chunks:
-            return AnswerResult(
-                question=question,
-                standalone_query=standalone_query,
-                answer=(
-                    "I could not find enough relevant evidence in the indexed documents. "
-                    "Try rephrasing the question or uploading a more relevant document."
+            return self._apply_abstention_metadata(
+                AnswerResult(
+                    question=question,
+                    standalone_query=standalone_query,
+                    answer=(
+                        "I could not find enough relevant evidence in the indexed documents. "
+                        "Try rephrasing the question or uploading a more relevant document."
+                    ),
+                    sources=[],
+                    latency_ms=(time.perf_counter() - started) * 1_000,
+                    generation_mode="retrieval_only",
+                    answer_status="abstained",
                 ),
-                sources=[],
-                latency_ms=(time.perf_counter() - started) * 1_000,
-                generation_mode="retrieval_only",
-                answer_status="abstained",
+                abstention,
             )
 
         if self.llm is None:
@@ -294,6 +491,8 @@ class RAGAssistant:
                     chunks,
                     started,
                     self.generation_error or "OpenAI generation unavailable",
+                    abstention,
+                    answer_query=answer_question,
                 )
             raise AssistantError(
                 self.generation_error
@@ -316,7 +515,7 @@ class RAGAssistant:
             ),
             HumanMessage(
                 content=(
-                    f"Question:\n{question}\n\n"
+                    f"Question:\n{answer_question}\n\n"
                     f"Retrieved context:\n{context}\n\n"
                     f"Provide a grounded answer with inline source labels, or begin with "
                     f"{_ABSTENTION_MARKER} if the evidence is insufficient."
@@ -334,6 +533,8 @@ class RAGAssistant:
                     chunks,
                     started,
                     str(exc),
+                    abstention,
+                    answer_query=answer_question,
                 )
             raise AssistantError(f"OpenAI request failed: {exc}") from exc
 
@@ -346,6 +547,8 @@ class RAGAssistant:
                     chunks,
                     started,
                     "the model returned an empty answer",
+                    abstention,
+                    answer_query=answer_question,
                 )
             raise AssistantError("The model returned an empty answer.")
         answer_status: Literal["answered", "abstained"] = "answered"
@@ -356,14 +559,17 @@ class RAGAssistant:
                 answer = "The documents do not provide enough evidence to answer."
         answer = self._validate_citation_references(answer, chunks)
         prompt_tokens, completion_tokens = _usage(response)
-        return AnswerResult(
-            question=question,
-            standalone_query=standalone_query,
-            answer=answer,
-            sources=chunks,
-            latency_ms=(time.perf_counter() - started) * 1_000,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            generation_mode="openai",
-            answer_status=answer_status,
+        return self._apply_abstention_metadata(
+            AnswerResult(
+                question=question,
+                standalone_query=standalone_query,
+                answer=answer,
+                sources=chunks,
+                latency_ms=(time.perf_counter() - started) * 1_000,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                generation_mode="openai",
+                answer_status=answer_status,
+            ),
+            abstention,
         )
