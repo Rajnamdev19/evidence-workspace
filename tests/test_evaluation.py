@@ -1,5 +1,6 @@
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,9 @@ from langchain_core.embeddings import Embeddings
 from rag_assistant.config import Settings
 from rag_assistant.evaluation import (
     Answerability,
+    CorpusFile,
     EvaluationCase,
+    canonical_text_sha256,
     citation_metrics,
     evaluate_retrieval,
     load_evaluation_benchmark,
@@ -328,6 +331,38 @@ def test_new_benchmark_schema_loads_and_corpus_hashes_match():
         and case.answerability == "out_of_domain"
         for case in benchmark.cases
     )
+
+
+def test_canonical_text_hash_is_identical_for_lf_and_crlf():
+    lf_content = "line one\nline two\n".encode("utf-8")
+    crlf_content = lf_content.replace(b"\n", b"\r\n")
+
+    assert canonical_text_sha256(lf_content) == canonical_text_sha256(crlf_content)
+    assert canonical_text_sha256(b"line one\rline two\r") == canonical_text_sha256(
+        lf_content
+    )
+
+
+def test_corpus_hash_validation_normalizes_eol_but_rejects_changed_text(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    benchmark = load_evaluation_benchmark(root / "evaluation" / "benchmark_cases.json")
+    lf_content = b"original content\n"
+    expected_hash = canonical_text_sha256(lf_content)
+    custom_benchmark = replace(
+        benchmark,
+        corpus_files=(CorpusFile(filename="corpus.md", sha256=expected_hash),),
+    )
+    corpus_path = tmp_path / "corpus.md"
+
+    corpus_path.write_bytes(lf_content)
+    validate_corpus_file_hashes(custom_benchmark, tmp_path)
+
+    corpus_path.write_bytes(lf_content.replace(b"\n", b"\r\n"))
+    validate_corpus_file_hashes(custom_benchmark, tmp_path)
+
+    corpus_path.write_bytes(b"changed content\r\n")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        validate_corpus_file_hashes(custom_benchmark, tmp_path)
 
 
 def test_bm25_benchmark_measures_unanswerable_and_out_of_domain_retrieval():

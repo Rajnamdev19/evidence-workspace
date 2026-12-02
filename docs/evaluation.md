@@ -14,6 +14,12 @@ identifier fixture. The benchmark records the corpus SHA-256 hashes, chunk size,
 and overlap; the runner validates corpus hashes and relevance IDs before
 scoring.
 
+Corpus hashes use a canonical text representation: decode as UTF-8, normalize
+CRLF and bare CR line endings to LF, then hash the resulting UTF-8 bytes.
+Content, whitespace, and final-newline differences are otherwise preserved.
+This keeps integrity checks stable across Git checkouts with different
+line-ending settings without weakening detection of changed corpus text.
+
 This is a small, in-repository retrieval benchmark. It is not a held-out
 external corpus, and its scores should not be presented as evidence of
 generalization to other organizations, document types, or domains. The

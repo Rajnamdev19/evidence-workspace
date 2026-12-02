@@ -49,6 +49,14 @@ class RetrieverLike(Protocol):
     def search(self, query: str, *, top_k: int | None = None) -> list[RetrievedChunk]: ...
 
 
+def canonical_text_sha256(content: bytes) -> str:
+    """Hash UTF-8 text after normalizing CRLF and CR line endings to LF."""
+
+    text = content.decode("utf-8")
+    canonical = text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 @dataclass
 class CaseResult:
     case_id: str
@@ -529,7 +537,12 @@ def validate_corpus_file_hashes(
             raise ValueError(f"corpus path escapes benchmark root: {source.filename}") from error
         if not path.is_file():
             raise ValueError(f"benchmark corpus file does not exist: {source.filename}")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        try:
+            digest = canonical_text_sha256(path.read_bytes())
+        except UnicodeDecodeError as error:
+            raise ValueError(
+                f"benchmark corpus file is not valid UTF-8 text: {source.filename}"
+            ) from error
         if digest != source.sha256:
             raise ValueError(
                 f"SHA-256 mismatch for {source.filename}: expected {source.sha256}, "
