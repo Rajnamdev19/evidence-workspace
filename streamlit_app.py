@@ -6,12 +6,18 @@ import base64
 import hmac
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 from dotenv import load_dotenv
 
+from rag_assistant.abstention import (
+    AbstentionError,
+    load_calibration_artifact,
+    retrieval_signature,
+)
 from rag_assistant.assistant import AssistantError, RAGAssistant
 from rag_assistant.config import OPENAI_MAX_RETRIES, Settings
 from rag_assistant.ingestion import (
@@ -30,6 +36,7 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 SAMPLE_DIR = BASE_DIR / "data" / "samples"
 LOGO_PATH = BASE_DIR / "assets" / "evidence_workspace.svg"
+EVIDENCE_ABSTENTION_STATE_KEY = "experimental_evidence_abstention"
 LOGO_DATA_URI = (
     "data:image/svg+xml;base64," + base64.b64encode(LOGO_PATH.read_bytes()).decode("ascii")
 )
@@ -862,6 +869,7 @@ def _initialize_state() -> None:
         "index_warning": None,
         "index_label": None,
         "appearance_mode": "Light",
+        EVIDENCE_ABSTENTION_STATE_KEY: False,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -1186,6 +1194,16 @@ def _render_message(
 def _friendly_error(exc: Exception) -> str:
     message = str(exc)
     lowered = message.lower()
+    if "enforced abstention requires" in lowered:
+        return (
+            "Evidence Abstention requires a valid calibration artifact configured "
+            "by the administrator."
+        )
+    if "enforced abstention cannot evaluate" in lowered:
+        return (
+            "Evidence Abstention could not safely evaluate this query, so no answer "
+            "was generated. Try again or contact the administrator."
+        )
     if "api key" in lowered or "authentication" in lowered or "unauthorized" in lowered:
         return "OpenAI could not authenticate the request. Check the API key and try again."
     if "rate limit" in lowered or "quota" in lowered:
@@ -1193,6 +1211,32 @@ def _friendly_error(exc: Exception) -> str:
     if "could not initialize" in lowered:
         return "The OpenAI client could not be initialized. Check the model configuration."
     return "The assistant could not complete that request. Check the document index and try again."
+
+
+def _settings_for_abstention_session(settings: Settings, enabled: bool) -> Settings:
+    if enabled and settings.abstention_mode != "enforce":
+        return replace(settings, abstention_mode="enforce")
+    return settings
+
+
+def _abstention_artifact_is_available(
+    settings: Settings, retriever: HybridRetriever | None
+) -> bool:
+    if (
+        retriever is None
+        or not settings.abstention_artifact_path
+        or not settings.abstention_artifact_sha256
+    ):
+        return False
+    try:
+        load_calibration_artifact(
+            settings.abstention_artifact_path,
+            retrieval_signature(retriever, settings),
+            expected_sha256=settings.abstention_artifact_sha256,
+        )
+    except AbstentionError:
+        return False
+    return True
 
 
 def _handle_question(question: str, settings: Settings) -> None:
@@ -1219,7 +1263,7 @@ def _handle_question(question: str, settings: Settings) -> None:
     st.rerun()
 
 
-def _render_sidebar(settings: Settings) -> None:
+def _render_sidebar(settings: Settings) -> Settings:
     with st.sidebar:
         st.markdown(
             f"""
@@ -1293,6 +1337,44 @@ def _render_sidebar(settings: Settings) -> None:
         )
         with st.expander("Privacy details", expanded=False):
             st.caption(_OPENAI_PRIVACY_NOTICE)
+
+        retriever: HybridRetriever | None = st.session_state["retriever"]
+        artifact_available = _abstention_artifact_is_available(settings, retriever)
+        deployment_enforced = settings.abstention_mode == "enforce"
+        if not artifact_available or deployment_enforced:
+            st.session_state[EVIDENCE_ABSTENTION_STATE_KEY] = False
+
+        st.markdown(
+            '<div class="da-section-label">Experimental</div>',
+            unsafe_allow_html=True,
+        )
+        abstention_enabled = st.checkbox(
+            "Experimental — Evidence Abstention",
+            key=EVIDENCE_ABSTENTION_STATE_KEY,
+            disabled=not artifact_available or deployment_enforced,
+            help=(
+                "When enabled, the existing evidence gate may decline to answer "
+                "when retrieved evidence is insufficient."
+            ),
+        )
+        st.caption(
+            "This experimental feature may occasionally reject answerable questions. "
+            "A valid, matching calibration artifact must be configured by the "
+            "administrator."
+        )
+        if not artifact_available:
+            st.info(
+                "Evidence Abstention is currently unavailable because the "
+                "administrator has not configured a valid calibration artifact."
+            )
+        if deployment_enforced:
+            st.caption(
+                "The deployment enforces Evidence Abstention; this session control "
+                "cannot disable that policy."
+            )
+        settings = _settings_for_abstention_session(
+            settings, abstention_enabled and artifact_available
+        )
 
         st.markdown(
             f"""

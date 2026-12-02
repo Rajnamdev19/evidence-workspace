@@ -1,10 +1,14 @@
+import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from streamlit.testing.v1 import AppTest
 
+import rag_assistant.abstention as abstention_module
 import streamlit_app as streamlit_app_module
+from rag_assistant.abstention import AbstentionError
 from rag_assistant.config import Settings
 
 
@@ -120,6 +124,214 @@ def test_dark_appearance_persists_and_preserves_chat_and_index(monkeypatch):
     assert app.session_state["appearance_mode"] == "Dark"
     assert app.session_state["retriever"] is retriever
     assert app.session_state["messages"] == [message]
+
+
+def _configure_valid_artifact(monkeypatch, *, mode="disabled"):
+    monkeypatch.setenv("ABSTENTION_MODE", mode)
+    monkeypatch.setenv("ABSTENTION_ARTIFACT_PATH", "configured-artifact.json")
+    monkeypatch.setenv("ABSTENTION_ARTIFACT_SHA256", "a" * 64)
+    loader = Mock(return_value={})
+    monkeypatch.setattr(abstention_module, "load_calibration_artifact", loader)
+    return loader
+
+
+def _app_test_retriever():
+    return SimpleNamespace(
+        chunk_count=1,
+        documents=[],
+        vector_error=None,
+        vector_store=None,
+        vector_weight=0.0,
+        bm25_weight=1.0,
+        rrf_k=60,
+    )
+
+
+def test_abstention_artifact_availability_uses_pinned_validator(monkeypatch):
+    settings = replace(
+        Settings.from_environment(),
+        abstention_artifact_path="configured-artifact.json",
+        abstention_artifact_sha256="b" * 64,
+    )
+    signature = {"mode": "bm25"}
+    retriever = object()
+    signature_builder = Mock(return_value=signature)
+    artifact_loader = Mock(return_value={})
+    monkeypatch.setattr(
+        streamlit_app_module, "retrieval_signature", signature_builder
+    )
+    monkeypatch.setattr(
+        streamlit_app_module, "load_calibration_artifact", artifact_loader
+    )
+
+    assert streamlit_app_module._abstention_artifact_is_available(
+        settings, retriever
+    )
+    signature_builder.assert_called_once_with(retriever, settings)
+    artifact_loader.assert_called_once_with(
+        "configured-artifact.json",
+        signature,
+        expected_sha256="b" * 64,
+    )
+
+    artifact_loader.reset_mock()
+    assert not streamlit_app_module._abstention_artifact_is_available(
+        replace(settings, abstention_artifact_path=None), retriever
+    )
+    assert not streamlit_app_module._abstention_artifact_is_available(
+        replace(settings, abstention_artifact_sha256=None), retriever
+    )
+    assert not streamlit_app_module._abstention_artifact_is_available(
+        settings, None
+    )
+    artifact_loader.assert_not_called()
+
+    artifact_loader.side_effect = AbstentionError("artifact validation failed")
+    assert not streamlit_app_module._abstention_artifact_is_available(
+        settings, retriever
+    )
+
+
+def test_evidence_abstention_toggle_defaults_off_and_persists(monkeypatch):
+    _configure_valid_artifact(monkeypatch)
+    app = _app_with_local_access(monkeypatch)
+    app.session_state["retriever"] = _app_test_retriever()
+    app.run()
+
+    toggle = next(
+        item for item in app.checkbox if item.label == "Experimental — Evidence Abstention"
+    )
+    assert not toggle.disabled
+    assert toggle.value is False
+    assert app.session_state["experimental_evidence_abstention"] is False
+    assert any(
+        "may occasionally reject answerable questions" in item.value
+        for item in app.caption
+    )
+
+    toggle.set_value(True)
+    app.run()
+
+    assert not app.exception
+    assert app.session_state["experimental_evidence_abstention"] is True
+    assert next(
+        item for item in app.checkbox if item.label == "Experimental — Evidence Abstention"
+    ).value is True
+
+
+def test_evidence_abstention_toggle_isolated_between_streamlit_sessions(monkeypatch):
+    _configure_valid_artifact(monkeypatch)
+    first_session = _app_with_local_access(monkeypatch)
+    second_session = _app_with_local_access(monkeypatch)
+    first_session.session_state["retriever"] = _app_test_retriever()
+    second_session.session_state["retriever"] = _app_test_retriever()
+    first_session.run()
+    second_session.run()
+
+    next(
+        item
+        for item in first_session.checkbox
+        if item.label == "Experimental — Evidence Abstention"
+    ).set_value(True)
+    first_session.run()
+
+    assert first_session.session_state["experimental_evidence_abstention"] is True
+    assert second_session.session_state["experimental_evidence_abstention"] is False
+
+
+def test_invalid_artifact_disables_toggle_and_clears_stale_session_choice(
+    monkeypatch,
+):
+    artifact_loader = _configure_valid_artifact(monkeypatch)
+    app = _app_with_local_access(monkeypatch)
+    app.session_state["retriever"] = _app_test_retriever()
+    app.run()
+
+    toggle = next(
+        item for item in app.checkbox if item.label == "Experimental — Evidence Abstention"
+    )
+    assert not toggle.disabled
+    toggle.set_value(True)
+    app.run()
+    assert app.session_state["experimental_evidence_abstention"] is True
+
+    artifact_loader.side_effect = AbstentionError("artifact digest mismatch")
+    app.run()
+
+    assert not app.exception
+    assert app.session_state["experimental_evidence_abstention"] is False
+    toggle = next(
+        item for item in app.checkbox if item.label == "Experimental — Evidence Abstention"
+    )
+    assert toggle.disabled
+    assert not toggle.value
+    assert any(
+        item.value
+        == (
+            "Evidence Abstention is currently unavailable because the administrator "
+            "has not configured a valid calibration artifact."
+        )
+        for item in app.info
+    )
+
+
+def test_administrator_enforcement_cannot_be_disabled_by_session(monkeypatch):
+    _configure_valid_artifact(monkeypatch, mode="enforce")
+    app = _app_with_local_access(monkeypatch)
+    app.session_state["retriever"] = _app_test_retriever()
+    app.run()
+
+    toggle = next(
+        item for item in app.checkbox if item.label == "Experimental — Evidence Abstention"
+    )
+    assert toggle.disabled
+    assert not toggle.value
+    assert any(
+        "cannot disable that policy" in item.value for item in app.caption
+    )
+
+
+def test_session_abstention_override_is_local_and_preserves_admin_enforcement(
+    monkeypatch,
+):
+    monkeypatch.setenv("ABSTENTION_MODE", "disabled")
+    settings = Settings.from_environment()
+    effective_settings = streamlit_app_module._settings_for_abstention_session(
+        settings, enabled=True
+    )
+
+    assert settings.abstention_mode == "disabled"
+    assert (
+        streamlit_app_module._settings_for_abstention_session(
+            settings, enabled=False
+        )
+        is settings
+    )
+    assert effective_settings.abstention_mode == "enforce"
+    assert effective_settings is not settings
+    assert os.environ["ABSTENTION_MODE"] == "disabled"
+
+    monkeypatch.setenv("ABSTENTION_MODE", "enforce")
+    enforced_settings = Settings.from_environment()
+    assert (
+        streamlit_app_module._settings_for_abstention_session(
+            enforced_settings, enabled=False
+        )
+        is enforced_settings
+    )
+
+
+def test_abstention_setup_errors_are_explained_to_users():
+    assert "calibration artifact" in streamlit_app_module._friendly_error(
+        streamlit_app_module.AssistantError(
+            "Enforced abstention requires ABSTENTION_ARTIFACT_PATH."
+        )
+    )
+    assert "no answer was generated" in streamlit_app_module._friendly_error(
+        streamlit_app_module.AssistantError(
+            "Enforced abstention cannot evaluate the active retrieval result."
+        )
+    )
 
 
 def test_openai_data_transmission_notice_is_visible_before_upload(monkeypatch):
@@ -364,11 +576,26 @@ def test_ready_workspace_shows_starting_prompt_buttons(monkeypatch):
 def test_suggested_question_uses_extractive_answer_without_api_key(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("APP_ACCESS_CODE", "")
+    monkeypatch.setenv("ABSTENTION_MODE", "disabled")
+    monkeypatch.setenv("ABSTENTION_ARTIFACT_PATH", "")
+    monkeypatch.setenv("ABSTENTION_ARTIFACT_SHA256", "")
     app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
     app = AppTest.from_file(str(app_path)).run()
 
     next(button for button in app.button if button.label == "Load samples").click()
     app.run()
+    toggle = next(
+        item for item in app.checkbox if item.label == "Experimental — Evidence Abstention"
+    )
+    assert toggle.disabled
+    assert any(
+        item.value
+        == (
+            "Evidence Abstention is currently unavailable because the administrator "
+            "has not configured a valid calibration artifact."
+        )
+        for item in app.info
+    )
     next(
         button
         for button in app.button
@@ -461,6 +688,7 @@ def test_gate_abstention_is_not_attributed_to_language_model(monkeypatch):
     markdown = [text.value for text in app.markdown]
     assert any("Evidence gate abstained" in text for text in markdown)
     assert not any("Model abstained" in text for text in markdown)
+    assert any("do not provide enough evidence" in text for text in markdown)
 
 
 def test_development_mode_without_access_code_remains_usable(monkeypatch):

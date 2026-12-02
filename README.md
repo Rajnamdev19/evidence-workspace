@@ -153,6 +153,15 @@ Deploy that value separately as `ABSTENTION_ARTIFACT_SHA256`; do not store the
 pin inside the artifact itself. Both the artifact path and digest must be
 available before enforcement can start.
 
+The Streamlit sidebar also provides an opt-in, session-scoped
+**Experimental — Evidence Abstention** control. It defaults off and does not
+change deployment configuration; enabling it uses enforce mode for that
+session only when a pinned artifact validates against the active retrieval
+settings. Otherwise, the control is disabled; ordinary answering remains
+available when deployment enforcement is off. The feature may occasionally
+reject answerable questions. A deployment with `ABSTENTION_MODE=enforce`
+remains enforced and fail-closed regardless of the session control.
+
 ## Evaluation methodology
 
 The active retrieval benchmark is
