@@ -1,0 +1,261 @@
+{
+  "schema_version": "1.0",
+  "chunk_size": 1000,
+  "chunk_overlap": 150,
+  "fixture_location": "evaluation/fixtures/technical_identifiers.md",
+  "corpus_files": [
+    {
+      "filename": "data/samples/ai_project_notes.md",
+      "sha256": "f23311adda3b5d2c10b76eb05d042415ad9d0e739600acfd5531101ad975710a"
+    },
+    {
+      "filename": "data/samples/retrieval_engineering.md",
+      "sha256": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0"
+    },
+    {
+      "filename": "evaluation/fixtures/technical_identifiers.md",
+      "sha256": "0e8b60cee3510f6b39ad381ba9374b4ca2095ebb97a947172f3a8b19b110c808"
+    }
+  ],
+  "cases": [
+    {
+      "id": "direct-ui-evidence",
+      "question": "What should the interface let a user inspect after an answer?",
+      "tags": ["direct", "factual"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "f23311adda3b5d2c10b76eb05d042415ad9d0e739600acfd5531101ad975710a:ai_project_notes.md:1:0",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "It should show the cited source passages used to construct the answer.",
+      "required_facts": [
+        "The interface should show passages used to construct an answer.",
+        "Those passages are cited source passages."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "bm25-terminology",
+      "question": "What is the lexical retriever called, and what kind of matches does it rank?",
+      "tags": ["exact-terminology", "factual"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:0",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "It is BM25 lexical retrieval; it ranks exact and approximate keyword matches.",
+      "required_facts": [
+        "The lexical retriever is BM25.",
+        "It ranks exact and approximate keyword matches."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "chunking-numbers",
+      "question": "What starting chunk-size and overlap ranges does the handbook recommend?",
+      "tags": ["numerical", "factual"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:1",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "800–1,200 characters per chunk and 100–200 characters of overlap.",
+      "required_facts": [
+        "The recommended starting chunk size is 800–1,200 characters.",
+        "The recommended overlap is 100–200 characters."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "rrf-symbols",
+      "question": "In the RRF contribution formula, what does `r` represent, and what does `k` control?",
+      "tags": ["exact-terminology", "formula"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:1",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "`r` is the result's rank; `k` controls how quickly rank differences affect the score.",
+      "required_facts": [
+        "`r` denotes a result's rank.",
+        "`k` controls how quickly rank differences affect the score."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "docx-empty-code",
+      "question": "What does `DOCX-EMPTY-001` indicate, and what does it not indicate?",
+      "tags": ["rare-identifier", "exact-lookup"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "0e8b60cee3510f6b39ad381ba9374b4ca2095ebb97a947172f3a8b19b110c808:technical_identifiers.md:1:0",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "A structurally valid DOCX was opened, but no readable paragraph or table text was extracted. It does not indicate OCR failure.",
+      "required_facts": [
+        "The DOCX was structurally valid and opened.",
+        "No readable paragraph or table text was extracted.",
+        "The identifier does not mean OCR failed."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "embedding-limit-code",
+      "question": "What should an operator do after `EMBED-429`, and what is not implicated by that code?",
+      "tags": ["rare-identifier", "operational"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "0e8b60cee3510f6b39ad381ba9374b4ca2095ebb97a947172f3a8b19b110c808:technical_identifiers.md:1:1",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "Wait for the provider's retry window before another embedding request. The code does not mean the document text is malformed.",
+      "required_facts": [
+        "The identifier means the embedding provider rate limit was reached.",
+        "Wait until the retry window has elapsed.",
+        "The document is not identified as malformed."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "metadata-code",
+      "question": "Why is `INDEX-META-007` a provenance problem, and what action is recommended?",
+      "tags": ["rare-identifier", "provenance"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "0e8b60cee3510f6b39ad381ba9374b4ca2095ebb97a947172f3a8b19b110c808:technical_identifiers.md:1:1",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "The passage lacks verifiable source identity; re-ingest with source and page metadata before relying on its citation.",
+      "required_facts": [
+        "The source identity metadata is missing.",
+        "The filename or page cannot be verified.",
+        "Re-ingest with source and page metadata before relying on the citation."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "hybrid-complementarity",
+      "question": "Why are dense and BM25 retrieval complementary, and how can their ranked lists be combined?",
+      "tags": ["multiple-passages", "exact-terminology"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:0",
+          "relevance": 3
+        },
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:1",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "Dense retrieval helps with paraphrases and conceptual wording; BM25 helps with exact keyword matches. Reciprocal-rank fusion can combine their ranked lists.",
+      "required_facts": [
+        "Dense retrieval is useful for paraphrases or conceptual wording.",
+        "BM25 is useful for exact and approximate keyword matches.",
+        "Reciprocal-rank fusion combines the ranked lists."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "cross-document-evidence",
+      "question": "What should a user inspect to verify an answer, and what evidence should retrieval return to help an answer be accurate?",
+      "tags": ["multiple-documents", "synthesis"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "f23311adda3b5d2c10b76eb05d042415ad9d0e739600acfd5531101ad975710a:ai_project_notes.md:1:0",
+          "relevance": 3
+        },
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:0",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "The user should inspect the cited source passages. Retrieval should return enough relevant evidence for an accurate answer and citation.",
+      "required_facts": [
+        "The interface should show cited source passages.",
+        "Retrieval should return enough relevant evidence for an accurate answer and citation."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "paraphrase-bridge",
+      "question": "If a user asks using different wording from the source, which retrieval approach is intended to bridge that wording gap?",
+      "tags": ["paraphrase", "conceptual"],
+      "answerability": "answerable",
+      "relevant_chunks": [
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:0",
+          "relevance": 3
+        }
+      ],
+      "reference_answer": "Dense retrieval is described as effective for paraphrases and wording that differs from the source.",
+      "required_facts": [
+        "Dense retrieval is effective for paraphrases.",
+        "Dense retrieval is useful when wording differs from the source."
+      ],
+      "expected_action": "answer"
+    },
+    {
+      "id": "ambiguous-recommendation",
+      "question": "What should I change?",
+      "tags": ["ambiguous", "clarification"],
+      "answerability": "ambiguous",
+      "relevant_chunks": [
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:1",
+          "relevance": 1
+        },
+        {
+          "chunk_id": "2cd5bea1bff2a7f5a0ebf5a18c78c38e8981f4fa92724ca39c6d9aa6ed93fdd0:retrieval_engineering.md:1:2",
+          "relevance": 1
+        }
+      ],
+      "reference_answer": "Ask which recommendation or setting the user means before advising a change.",
+      "required_facts": [
+        "The requested change is unspecified.",
+        "The corpus discusses distinct possible changes, including chunking and benchmark/model settings."
+      ],
+      "expected_action": "clarify"
+    },
+    {
+      "id": "unsupported-database-version",
+      "question": "Which PostgreSQL version stores the assistant’s persistent vector index?",
+      "tags": ["unanswerable", "abstention"],
+      "answerability": "unanswerable",
+      "relevant_chunks": [],
+      "reference_answer": "The provided documents do not specify a PostgreSQL version or a persistent vector index.",
+      "required_facts": [
+        "Do not invent a database version or persistent-index implementation."
+      ],
+      "expected_action": "abstain"
+    },
+    {
+      "id": "heldout-recall-score",
+      "question": "What Recall@5 score did the application achieve on a held-out external corpus?",
+      "tags": ["unanswerable", "abstention", "evaluation-results"],
+      "answerability": "unanswerable",
+      "relevant_chunks": [],
+      "reference_answer": "The provided documents do not report a Recall@5 score on a held-out external corpus.",
+      "required_facts": [
+        "No held-out external Recall@5 result is provided.",
+        "Do not fabricate an evaluation score."
+      ],
+      "expected_action": "abstain"
+    }
+  ]
+}

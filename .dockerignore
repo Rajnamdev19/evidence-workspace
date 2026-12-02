@@ -1,0 +1,53 @@
+# Secrets and local configuration
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+.streamlit/secrets.toml
+**/secrets.toml
+.aws/
+.ssh/
+.netrc
+.npmrc
+.pypirc
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Local documents and runtime data
+data/uploads/
+.streamlit/logs/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python environments and generated files
+.venv/
+venv/
+env/
+.tox/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Temporary and local-only files
+*.log
+*.tmp
+*.temp
+*.swp
+*~
+.DS_Store
+Thumbs.db
+.git
+.gitignore
